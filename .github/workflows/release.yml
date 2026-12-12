@@ -119,6 +119,7 @@ jobs:
           EOF
 
           gh release create "$TAG" \
+            -R "$GITHUB_REPOSITORY" \
             artifacts/storagewizard.jar \
             artifacts/storagewizard.jar.sha256 \
             artifacts/StorageWizard-windows-x64.zip \
