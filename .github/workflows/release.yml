@@ -1,0 +1,128 @@
+name: Build & Release StorageWizard
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-jar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Build Uber-JAR
+        run: mvn -B clean package
+
+      - name: Generate JAR SHA-256
+        run: |
+          cd target
+          sha256sum storagewizard.jar > storagewizard.jar.sha256
+
+      - name: Upload JAR artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jar-dist
+          path: |
+            target/storagewizard.jar
+            target/storagewizard.jar.sha256
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Build Uber-JAR
+        run: mvn -B clean package
+
+      - name: Package portable Windows .exe with jpackage
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path jpackage-input | Out-Null
+          Copy-Item target\storagewizard.jar jpackage-input\
+
+          $version = ($env:TAG -replace '^v', '') -replace '-.*$', ''
+
+          jpackage `
+            --type app-image `
+            --input jpackage-input `
+            --main-jar storagewizard.jar `
+            --name StorageWizard `
+            --app-version $version `
+            --dest dist
+
+          Compress-Archive -Path dist\StorageWizard -DestinationPath StorageWizard-windows-x64.zip
+          $hash = (Get-FileHash StorageWizard-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  StorageWizard-windows-x64.zip" | Out-File -Encoding ascii StorageWizard-windows-x64.zip.sha256
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            StorageWizard-windows-x64.zip
+            StorageWizard-windows-x64.zip.sha256
+
+  release:
+    needs: [build-jar, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          JAR_HASH=$(cat artifacts/storagewizard.jar.sha256)
+          WIN_HASH=$(cat artifacts/StorageWizard-windows-x64.zip.sha256)
+
+          cat << EOF > release_notes.md
+          ## Downloads
+
+          - **Windows (Portable, no Java required):** Download \`StorageWizard-windows-x64.zip\`, extract it, and run \`StorageWizard.exe\`.
+          - **Linux / macOS / Cross-platform (requires Java 17+):** Download \`storagewizard.jar\` and run \`java -jar storagewizard.jar\`.
+
+          ## Checksums (SHA-256)
+
+          \`\`\`text
+          ${JAR_HASH}
+          ${WIN_HASH}
+          \`\`\`
+          EOF
+
+          gh release create "$TAG" \
+            artifacts/storagewizard.jar \
+            artifacts/storagewizard.jar.sha256 \
+            artifacts/StorageWizard-windows-x64.zip \
+            artifacts/StorageWizard-windows-x64.zip.sha256 \
+            --title "StorageWizard $TAG" \
+            --notes-file release_notes.md \
+            $PRERELEASE_FLAG
